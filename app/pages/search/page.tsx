@@ -1,28 +1,34 @@
 "use client";
 
 // ─── Search Page ──────────────────────────────────────────────────────────────
-// US-09: search bar + pantry strip + recommended recipes
-// US-10: comma-separated ingredient search, Enter key support
-// US-11: results in 3-column grid, sorted by match count
-// US-12: recipe detail modal
-// US-13: login nudge when guest tries to favorite
 
 import { useState, useEffect, useRef, useCallback } from "react";
-import Header     from "@/app/components/Header";
-import RecipeCard from "@/app/components/RecipeCard";
-import RecipeModal from "@/app/components/RecipeModal";
-import LoginNudge  from "@/app/components/LoginNudge";
+import Header            from "@/app/components/Header";
+import RecipeCard        from "@/app/components/RecipeCard";
+import RecipeModal       from "@/app/components/RecipeModal";
+import LoginNudge        from "@/app/components/LoginNudge";
+import WeeklyUpdateModal from "@/app/components/WeeklyUpdateModal";
 import { authController }      from "@/app/controllers/authController";
 import { userController }      from "@/app/controllers/userController";
 import { favouriteController } from "@/app/controllers/favouriteController";
+import { usePantryCheck }      from "@/app/hooks/usePantryCheck";
 import type { Recipe } from "@/app/models/Recipe";
 
 export default function SearchPage() {
   // ── Auth & user state ─────────────────────────────────────────────────────
-  const [isLoggedIn,      setIsLoggedIn]      = useState(false);
-  const [userId,          setUserId]          = useState<string | null>(null);
-  const [userIngredients, setUserIngredients] = useState<string[]>([]);
-  const [authLoading,     setAuthLoading]     = useState(true);
+  const [isLoggedIn,       setIsLoggedIn]       = useState(false);
+  const [userId,           setUserId]           = useState<string | null>(null);
+  const [userIngredients,  setUserIngredients]  = useState<string[]>([]);
+  const [pantryUpdatedAt,  setPantryUpdatedAt]  = useState<string | null>(null);
+  const [authLoading,      setAuthLoading]      = useState(true);
+
+  // ── Weekly check ──────────────────────────────────────────────────────────
+  // null = still checking, true = stale (show modal), false = fresh
+  const pantryIsStale = usePantryCheck(userId);
+  // Once dismissed this session, don't show again
+  const [weeklyDismissed, setWeeklyDismissed] = useState(false);
+  const showWeeklyModal =
+    pantryIsStale === true && !weeklyDismissed && isLoggedIn;
 
   // ── Search state ──────────────────────────────────────────────────────────
   const [inputVal,    setInputVal]    = useState("");
@@ -35,15 +41,13 @@ export default function SearchPage() {
 
   // ── UI state ──────────────────────────────────────────────────────────────
   const [selectedRecipe, setSelectedRecipe] = useState<Recipe | null>(null);
-  // favouriteIds: Set<recipeId> for O(1) isFavourite checks
   const [favouriteIds,   setFavouriteIds]   = useState<Set<number>>(new Set());
-  // toggling: Set of recipeIds currently being saved/removed (optimistic lock)
   const [toggling,       setToggling]       = useState<Set<number>>(new Set());
   const [showNudge,      setShowNudge]      = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // ── Load user + favourites on mount ──────────────────────────────────────
+  // ── Load user on mount ────────────────────────────────────────────────────
   useEffect(() => {
     (async () => {
       const user = await authController.getCurrentUser();
@@ -51,14 +55,18 @@ export default function SearchPage() {
         setIsLoggedIn(true);
         setUserId(user.$id);
 
-        // Load pantry ingredients and favourite IDs in parallel
-        const [ings, favIds] = await Promise.all([
+        const [ings, favIds, userDoc] = await Promise.all([
           userController.getIngredients(user.$id),
           favouriteController.getFavouriteIds(user.$id),
+          // Fetch the full doc to get pantryUpdatedAt for the modal display
+          import("@/app/repositories/userRepository").then((m) =>
+            m.userRepository.getByUserId(user.$id)
+          ),
         ]);
 
         setUserIngredients(ings);
         setFavouriteIds(favIds);
+        setPantryUpdatedAt(userDoc?.pantryUpdatedAt ?? null);
 
         if (ings.length > 0) {
           await runSearch(ings.join(","), "Recetas recomendadas para tu despensa");
@@ -79,15 +87,12 @@ export default function SearchPage() {
   // ── Core search ───────────────────────────────────────────────────────────
   const runSearch = useCallback(async (ingredientString: string, title?: string) => {
     if (!ingredientString.trim()) { inputRef.current?.focus(); return; }
-
     setSearching(true);
     setErrorMsg(null);
     setRecipes([]);
-
     try {
       const res  = await fetch(`/api/recipes?ingredients=${encodeURIComponent(ingredientString)}&number=20`);
       const data = await res.json();
-
       if (!res.ok) {
         setErrorMsg(data.error ?? "Error al buscar recetas.");
       } else {
@@ -118,13 +123,11 @@ export default function SearchPage() {
     inputRef.current?.focus();
   }
 
-  // ── Toggle favourite (optimistic update + Appwrite persist) ───────────────
+  // ── Toggle favourite ──────────────────────────────────────────────────────
   const handleToggleFavourite = useCallback(async (recipe: Recipe) => {
     if (!isLoggedIn || !userId) { setShowNudge(true); return; }
-    // Prevent double-click while request is in flight
     if (toggling.has(recipe.id)) return;
 
-    // 1. Optimistic update
     setToggling((prev) => new Set(prev).add(recipe.id));
     setFavouriteIds((prev) => {
       const next = new Set(prev);
@@ -132,30 +135,24 @@ export default function SearchPage() {
       return next;
     });
 
-    // 2. Persist to Appwrite
     const result = await favouriteController.toggle(userId, recipe);
 
-    // 3. If server disagrees, roll back
     if (!result.ok) {
       setFavouriteIds((prev) => {
         const next = new Set(prev);
-        // reverse: if we optimistically added, remove; if removed, add back
         result.isFavourite ? next.delete(recipe.id) : next.add(recipe.id);
         return next;
       });
     } else {
-      // Ensure local state matches server truth
       setFavouriteIds((prev) => {
         const next = new Set(prev);
         result.isFavourite ? next.add(recipe.id) : next.delete(recipe.id);
         return next;
       });
     }
-
     setToggling((prev) => { const n = new Set(prev); n.delete(recipe.id); return n; });
   }, [isLoggedIn, userId, toggling]);
 
-  // ── Modal ─────────────────────────────────────────────────────────────────
   const openModal  = useCallback((r: Recipe) => setSelectedRecipe(r), []);
   const closeModal = useCallback(() => setSelectedRecipe(null), []);
 
@@ -275,7 +272,7 @@ export default function SearchPage() {
                 <h2 className="empty-title">Sin resultados</h2>
                 <p className="empty-msg">
                   No encontramos recetas con esos ingredientes. Intenta con otros
-                  o usa menos a la vez. ¡Con un solo ingrediente encontramos algo rico!
+                  o usa menos a la vez.
                 </p>
               </div>
             </section>
@@ -295,6 +292,14 @@ export default function SearchPage() {
       )}
 
       {showNudge && <LoginNudge onClose={() => setShowNudge(false)} />}
+
+      {/* ── Weekly pantry reminder ── */}
+      {showWeeklyModal && (
+        <WeeklyUpdateModal
+          lastUpdated={pantryUpdatedAt}
+          onDismiss={() => setWeeklyDismissed(true)}
+        />
+      )}
     </>
   );
 }

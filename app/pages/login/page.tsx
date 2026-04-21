@@ -1,20 +1,32 @@
 "use client";
 
+// ─── Login Page ───────────────────────────────────────────────────────────────
+// After a successful login, checks if the pantry is stale (≥ 7 days).
+//   - stale  → shows WeeklyUpdateModal before redirecting anywhere
+//   - fresh  → redirects straight to /pages/search
+
 import { useState } from "react";
-import Link         from "next/link";
+import Link          from "next/link";
 import { useRouter } from "next/navigation";
+import AuthGuard          from "@/app/components/AuthGuard";
+import FormError          from "@/app/components/FormError";
+import Header             from "@/app/components/Header";
+import WeeklyUpdateModal  from "@/app/components/WeeklyUpdateModal";
 import { authController } from "@/app/controllers/authController";
-import AuthGuard  from "@/app/components/AuthGuard";
-import FormError  from "@/app/components/FormError";
-import Header     from "@/app/components/Header";
+import { userController } from "@/app/controllers/userController";
+import { userRepository } from "@/app/repositories/userRepository";
 
 export default function LoginPage() {
   const router = useRouter();
 
-  const [email, setEmail]     = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError]     = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [email,     setEmail]     = useState("");
+  const [password,  setPassword]  = useState("");
+  const [error,     setError]     = useState<string | null>(null);
+  const [loading,   setLoading]   = useState(false);
+
+  // Weekly modal state (shown after login if pantry is stale)
+  const [showWeekly,      setShowWeekly]      = useState(false);
+  const [pantryUpdatedAt, setPantryUpdatedAt] = useState<string | null>(null);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -23,18 +35,47 @@ export default function LoginPage() {
 
     const result = await authController.login(email, password);
 
-    if (result.ok) {
-      router.push("/pages/search");
-      router.refresh();
-    } else {
+    if (!result.ok) {
       setError(result.message);
       setLoading(false);
+      return;
     }
+
+    // ── Login succeeded — check pantry staleness ───────────────────────────
+    const user = await authController.getCurrentUser();
+    if (user) {
+      const [stale, doc] = await Promise.all([
+        userController.isPantryStale(user.$id),
+        userRepository.getByUserId(user.$id),
+      ]);
+
+      if (stale) {
+        // Show the weekly modal here; user chooses what to do next
+        setPantryUpdatedAt(doc?.pantryUpdatedAt ?? null);
+        setShowWeekly(true);
+        setLoading(false);
+        return; // don't redirect yet — wait for user decision
+      }
+    }
+
+    // Fresh pantry — go straight to search
+    router.push("/pages/search");
+    router.refresh();
+  }
+
+  function handleWeeklyUpdate() {
+    setShowWeekly(false);
+    router.push("/pages/onboarding");
+    router.refresh();
+  }
+
+  function handleWeeklyDismiss() {
+    setShowWeekly(false);
+    router.push("/pages/search");
+    router.refresh();
   }
 
   return (
-    // AuthGuard redirects to /pages/search if there is already an active session.
-    // It renders null while checking, so the form never flashes before the redirect.
     <AuthGuard>
       <Header />
 
@@ -85,10 +126,7 @@ export default function LoginPage() {
 
               <button type="submit" className="form-btn" disabled={loading}>
                 {loading ? (
-                  <>
-                    <span className="spinner" />
-                    Entrando…
-                  </>
+                  <><span className="spinner" /> Entrando…</>
                 ) : (
                   "Entrar a mi cuenta"
                 )}
@@ -102,6 +140,15 @@ export default function LoginPage() {
           </div>
         </div>
       </div>
+
+      {/* Weekly modal rendered on top of the login page before redirecting */}
+      {showWeekly && (
+        <WeeklyUpdateModal
+          lastUpdated={pantryUpdatedAt}
+          onDismiss={handleWeeklyDismiss}
+          onUpdate={handleWeeklyUpdate}
+        />
+      )}
     </AuthGuard>
   );
 }

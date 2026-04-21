@@ -2,14 +2,14 @@
 // Handles all database operations on the "users" collection.
 //
 // Key design decision:
-//   The document's ID in the "users" collection is set equal to the Appwrite
-//   auth user's $id.  This means we never need a separate "look up by userId
-//   field" query — we can call getDocument(userId) directly, which is an O(1)
-//   indexed lookup.
+//   The document's ID equals the Appwrite auth user's $id — O(1) lookups.
 //
 // Collection schema (Appwrite Console):
-//   - userId     : String  (the auth user $id — stored for reference / rules)
-//   - ingredients: String[] (array of ingredient names)
+//   - userId          : String   (auth user $id — for reference / rules)
+//   - ingredients     : String[] (array of ingredient names)
+//   - pantryUpdatedAt : String   (ISO-8601 datetime of last pantry save)
+//                                 ← ADD THIS FIELD in Appwrite Console
+//                                    Type: String, required: false, default: ""
 
 import { databases } from "@/lib/appwrite";
 import { Permission, Role } from "appwrite";
@@ -21,34 +21,38 @@ export interface UserDocument {
   $id: string;
   userId: string;
   ingredients: string[];
+  pantryUpdatedAt: string | null; // ISO-8601 string, null for brand-new users
 }
 
 export const userRepository = {
-  /**
-   * Fetch the user document for a given auth user ID.
-   * Returns null when no document exists yet (new user).
-   */
+  /** Fetch the user document. Returns null when the document doesn't exist. */
   async getByUserId(userId: string): Promise<UserDocument | null> {
     try {
-      // Document ID equals the auth user ID — direct lookup, no query needed
       const doc = await databases.getDocument(DB_ID, USERS_COL_ID, userId);
       return doc as unknown as UserDocument;
     } catch {
-      // Appwrite throws a 404 AppwriteException when the document doesn't exist
       return null;
     }
   },
 
   /**
    * Create the user document for the first time (called after registration).
-   * We pin the documentId to userId so reads are always O(1).
+   * pantryUpdatedAt is set to NOW so the weekly reminder doesn't fire
+   * immediately after registration (the user just set their pantry).
    */
-  async create(userId: string, ingredients: string[] = []): Promise<UserDocument> {
+  async create(
+    userId: string,
+    ingredients: string[] = []
+  ): Promise<UserDocument> {
     const doc = await databases.createDocument(
       DB_ID,
       USERS_COL_ID,
-      userId,           // documentId === userId
-      { userId, ingredients },
+      userId,
+      {
+        userId,
+        ingredients,
+        pantryUpdatedAt: new Date().toISOString(),
+      },
       [
         Permission.read(Role.user(userId)),
         Permission.update(Role.user(userId)),
@@ -59,8 +63,8 @@ export const userRepository = {
   },
 
   /**
-   * Replace the ingredient list for an existing user document.
-   * Deduplicates and sorts alphabetically before saving.
+   * Update ingredients AND stamp pantryUpdatedAt = now.
+   * Called every time the user confirms their pantry on the onboarding page.
    */
   async updateIngredients(
     userId: string,
@@ -73,24 +77,23 @@ export const userRepository = {
     const doc = await databases.updateDocument(
       DB_ID,
       USERS_COL_ID,
-      userId,           // documentId === userId
-      { ingredients: deduped }
+      userId,
+      {
+        ingredients:     deduped,
+        pantryUpdatedAt: new Date().toISOString(), // ← stamp the update time
+      }
     );
     return doc as unknown as UserDocument;
   },
 
-  /**
-   * Upsert: create the document if it doesn't exist, update it otherwise.
-   * Called from the onboarding page every time the user confirms their list.
-   */
+  /** Upsert: create if missing, update otherwise. */
   async upsertIngredients(
     userId: string,
     ingredients: string[]
   ): Promise<UserDocument> {
     const existing = await this.getByUserId(userId);
-    if (existing) {
-      return this.updateIngredients(userId, ingredients);
-    }
+    if (existing) return this.updateIngredients(userId, ingredients);
+
     const deduped = [...new Set(ingredients.map((i) => i.trim().toLowerCase()))]
       .filter(Boolean)
       .sort();
