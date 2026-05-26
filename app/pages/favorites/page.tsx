@@ -10,11 +10,14 @@ import Link         from "next/link";
 import { useRouter } from "next/navigation";
 import Header       from "@/app/components/Header";
 import RecipeModal  from "@/app/components/RecipeModal";
+import AddToMealPlanModal  from "@/app/components/AddToMealPlanModal";
 import { authController }      from "@/app/controllers/authController";
 import { favouriteController } from "@/app/controllers/favouriteController";
 import { userController }      from "@/app/controllers/userController";
+import { mealPlanController }  from "@/app/controllers/mealPlanController";
 import type { Favourite }      from "@/app/models/Favourite";
 import type { Recipe }         from "@/app/models/Recipe";
+import type { MealPlan, MealTime } from "@/app/models/MealPlan";
 
 export default function FavouritesPage() {
   const router = useRouter();
@@ -30,6 +33,11 @@ export default function FavouritesPage() {
   // Keep track of which recipeIds are "removing" to show spinner on that card
   const [removing,        setRemoving]        = useState<Set<string>>(new Set());
 
+  // Meal plan state
+  const [plan,           setPlan]           = useState<MealPlan | null>(null);
+  const [mealPlanTarget, setMealPlanTarget] = useState<Recipe | null>(null);
+  const [mealPlanSaving, setMealPlanSaving] = useState(false);
+
   // ── Auth guard + load data ────────────────────────────────────────────────
   useEffect(() => {
     (async () => {
@@ -40,13 +48,15 @@ export default function FavouritesPage() {
       }
       setUserId(user.$id);
 
-      const [favs, ings] = await Promise.all([
+      const [favs, ings, loadedPlan] = await Promise.all([
         favouriteController.getFavourites(user.$id),
         userController.getIngredients(user.$id),
+        mealPlanController.getPlan(user.$id),
       ]);
 
       setFavourites(favs);
       setUserIngredients(ings);
+      setPlan(loadedPlan);
       setLoading(false);
     })();
   }, [router]);
@@ -68,41 +78,15 @@ export default function FavouritesPage() {
   const handleViewDetail = useCallback(async (fav: Favourite) => {
     setModalLoading(true);
     try {
-      const res  = await fetch(`/api/recipes?ingredients=${encodeURIComponent(fav.title)}&number=1`);
-      const data = await res.json();
-      // Try to find the exact recipe by id in the results
-      const match = data.recipes?.find((r: Recipe) => r.id === Number(fav.recipeId));
-      if (match) {
-        setSelectedRecipe(match);
+      const res = await fetch(`/api/recipes/info?id=${fav.recipeId}`);
+      if (res.ok) {
+        const recipe: Recipe = await res.json();
+        setSelectedRecipe(recipe);
       } else {
-        // Fall back: construct a minimal Recipe from the Favourite data
-        setSelectedRecipe({
-          id:                   Number(fav.recipeId),
-          title:                fav.title,
-          image:                fav.image,
-          readyInMinutes:       0,
-          servings:             0,
-          usedIngredientCount:  0,
-          missedIngredientCount: 0,
-          usedIngredients:      [],
-          missedIngredients:    [],
-          steps:                [],
-        });
+        setSelectedRecipe(null);
       }
     } catch {
-      // On network error still show a minimal modal
-      setSelectedRecipe({
-        id:                   Number(fav.recipeId),
-        title:                fav.title,
-        image:                fav.image,
-        readyInMinutes:       0,
-        servings:             0,
-        usedIngredientCount:  0,
-        missedIngredientCount: 0,
-        usedIngredients:      [],
-        missedIngredients:    [],
-        steps:                [],
-      });
+      setSelectedRecipe(null);
     } finally {
       setModalLoading(false);
     }
@@ -117,6 +101,26 @@ export default function FavouritesPage() {
       setSelectedRecipe(null);
     }
   }, [userId, favourites, handleRemove]);
+
+  // ── Meal plan ────────────────────────────────────────────────────────────
+  function handleOpenMealPlanModal(recipe: Recipe) {
+    setMealPlanTarget(recipe);
+  }
+
+  async function handleConfirmMealPlan(dayIndex: number, mealTime: MealTime) {
+    if (!userId || !mealPlanTarget) return;
+    setMealPlanSaving(true);
+    const result = await mealPlanController.setSlot(userId, {
+      dayIndex,
+      mealTime,
+      recipeId: mealPlanTarget.id,
+      title:    mealPlanTarget.title,
+      image:    mealPlanTarget.image,
+    });
+    if (result.ok) setPlan(result.plan);
+    setMealPlanTarget(null);
+    setMealPlanSaving(false);
+  }
 
   // ── Render ────────────────────────────────────────────────────────────────
   if (loading) {
@@ -215,13 +219,33 @@ export default function FavouritesPage() {
                     })}
                   </p>
 
-                  <button
-                    className="view-btn"
-                    onClick={() => handleViewDetail(fav)}
-                    type="button"
-                  >
-                    Ver receta →
-                  </button>
+                  <div className="card-actions">
+                    <button
+                      className="view-btn"
+                      onClick={() => handleViewDetail(fav)}
+                      type="button"
+                    >
+                      Ver receta →
+                    </button>
+                    <button
+                      className="card-plan-btn"
+                      onClick={() => handleOpenMealPlanModal({
+                        id: Number(fav.recipeId),
+                        title: fav.title,
+                        image: fav.image,
+                        readyInMinutes: 0,
+                        servings: 0,
+                        usedIngredientCount: 0,
+                        missedIngredientCount: 0,
+                        usedIngredients: [],
+                        missedIngredients: [],
+                        steps: [],
+                      } as Recipe)}
+                      type="button"
+                    >
+                      🗓 Añadir al horario
+                    </button>
+                  </div>
                 </div>
               </article>
             ))}
@@ -246,6 +270,19 @@ export default function FavouritesPage() {
           onClose={() => setSelectedRecipe(null)}
           onToggleFavorite={handleModalToggle}
         />
+      )}
+      {mealPlanTarget && (
+        <AddToMealPlanModal
+          recipe={mealPlanTarget}
+          occupiedSlots={plan?.slots ?? []}
+          onConfirm={handleConfirmMealPlan}
+          onClose={() => setMealPlanTarget(null)}
+        />
+      )}
+      {mealPlanSaving && (
+        <div className="modal-overlay" style={{ zIndex: 1200 }}>
+          <span className="spinner" style={{ width: 36, height: 36, borderTopColor: "#fff", borderColor: "rgba(255,255,255,0.3)" }} />
+        </div>
       )}
     </>
   );

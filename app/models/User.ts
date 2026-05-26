@@ -1,23 +1,24 @@
-// ─── User Model ──────────────────────────────────────────────────────────────
-// Represents the application-level user entity derived from Appwrite's account.
+// ─── User Model ───────────────────────────────────────────────────────────────
 
 export interface User {
-  $id: string;
-  name: string;
-  email: string;
-  pantryItems: string[];   // weekly ingredient list
-  searchCount: number;     // lifetime search count (stored in prefs)
-  favoriteCount: number;   // derived from favorites collection
+  $id:           string;
+  name:          string;
+  email:         string;
+  avatarUrl:     string | null; // Appwrite Storage file URL
+  pantryItems:   string[];
+  searchCount:   number;
+  favoriteCount: number;
 }
 
 // Shape returned by Appwrite's account.get()
 export interface AppwriteUser {
-  $id: string;
-  name: string;
+  $id:   string;
+  name:  string;
   email: string;
   prefs: {
-    pantryItems?: string;  // JSON-stringified string[]
+    pantryItems?: string;   // JSON-stringified string[]
     searchCount?: number;
+    avatarFileId?: string;  // Appwrite Storage file $id
   };
 }
 
@@ -27,16 +28,15 @@ export function fromAppwriteUser(raw: AppwriteUser): User {
     pantryItems = raw.prefs.pantryItems
       ? JSON.parse(raw.prefs.pantryItems)
       : [];
-  } catch {
-    pantryItems = [];
-  }
+  } catch { pantryItems = []; }
 
   return {
-    $id: raw.$id,
-    name: raw.name,
-    email: raw.email,
+    $id:           raw.$id,
+    name:          raw.name,
+    email:         raw.email,
+    avatarUrl:     null,   // resolved by profileRepository using avatarFileId
     pantryItems,
-    searchCount: raw.prefs.searchCount ?? 0,
-    favoriteCount: 0, // fetched separately from favorites collection
+    searchCount:   raw.prefs.searchCount  ?? 0,
+    favoriteCount: 0,
   };
 }

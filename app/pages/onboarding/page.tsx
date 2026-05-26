@@ -115,7 +115,7 @@ export default function OnboardingPage() {
   if (loading) {
     return (
       <>
-        <Header user={null} />
+        <Header />
         <div className="onboarding-loading">
           <span className="spinner" style={{ borderTopColor: "var(--color-primary)", borderColor: "var(--color-border)", width: 32, height: 32 }} />
         </div>
@@ -127,7 +127,7 @@ export default function OnboardingPage() {
 
   return (
     <>
-      <Header user={userName ? { name: userName } : null} />
+      <Header />
 
       <div className="onboarding-page">
         <div className="onboarding-card">

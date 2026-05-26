@@ -9,24 +9,11 @@ export type UserResult =
 const PANTRY_STALE_DAYS = 7;
 
 export const userController = {
-  /** Load the current ingredient list. Returns [] when the document is missing. */
   async getIngredients(userId: string): Promise<string[]> {
     const doc = await userRepository.getByUserId(userId);
     return doc?.ingredients ?? [];
   },
-
-  /**
-   * Check whether the pantry is "stale" (not updated in the last 7 days).
-   *
-   * Returns true when:
-   *  - pantryUpdatedAt is null / missing (never set — shouldn't happen for
-   *    users created after this update, but handles existing data gracefully)
-   *  - more than PANTRY_STALE_DAYS days have elapsed since the last update
-   *
-   * Returns false when:
-   *  - the pantry was updated within the last 7 days
-   *  - the user document doesn't exist yet (brand-new, just registered)
-   */
+  
   async isPantryStale(userId: string): Promise<boolean> {
     const doc = await userRepository.getByUserId(userId);
     if (!doc) return false; // brand-new user — onboarding handles the first setup

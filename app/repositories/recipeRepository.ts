@@ -1,11 +1,8 @@
-// ─── Recipe Repository ────────────────────────────────────────────────────────
-// All Spoonacular HTTP calls live here.
-// This module runs ONLY on the server (called from the API Route Handler),
-// so the API key never reaches the browser.
-
 import type {
   SpoonacularFindResult,
   SpoonacularInfoResult,
+  ComplexSearchResponse,
+  ComplexSearchFullResult,
 } from "@/app/models/Recipe";
 
 const BASE = "https://api.spoonacular.com";
@@ -14,45 +11,67 @@ const DEFAULT_NUMBER = Number(process.env.SPOONACULAR_RESULTS_NUMBER ?? 20);
 
 export const recipeRepository = {
   /**
-   * Step 1 — Find recipes by ingredient list.
-   * ranking=1 → maximize used ingredients (best for "what's in my fridge").
-   * ignorePantry=true → don't count salt/water/oil as missing.
+   * complexSearch — supports diet, intolerances, fillIngredients, nutrition.
+   * Replaces findByIngredients as the primary search method.
    */
-  async findByIngredients(
+  async complexSearch(
     ingredients: string[],
-    number = DEFAULT_NUMBER
-  ): Promise<SpoonacularFindResult[]> {
+    options?: {
+      number?: number;
+      diet?: string;
+      intolerances?: string;
+    }
+  ): Promise<{ results: ComplexSearchFullResult[]; total: number }> {
     const params = new URLSearchParams({
-      apiKey:       API_KEY,
-      ingredients:  ingredients.join(","),
-      number:       String(number),
-      ranking:      "1",     // maximize used ingredients
-      ignorePantry: "true",
+      apiKey:           API_KEY,
+      fillIngredients:  "true",
+      addRecipeInformation: "true",
+      addRecipeNutrition:   "true",
+      number:           String(options?.number ?? DEFAULT_NUMBER),
+      sort:             "max-used-ingredients",
+      sortDirection:    "desc",
+      ranking:          "1",
     });
 
+    if (ingredients.length > 0) {
+      params.set("includeIngredients", ingredients.join(","));
+    }
+    if (options?.diet) {
+      params.set("diet", options.diet);
+    }
+    if (options?.intolerances) {
+      params.set("intolerances", options.intolerances);
+    }
+
     const res = await fetch(
-      `${BASE}/recipes/findByIngredients?${params}`,
-      { next: { revalidate: 3600 } } // cache 1 hour per ingredient combination
+      `${BASE}/recipes/complexSearch?${params}`,
+      { next: { revalidate: 3600 } }
     );
 
     if (!res.ok) {
-      throw new Error(`Spoonacular findByIngredients ${res.status}`);
+      throw new Error(`Spoonacular complexSearch ${res.status}`);
     }
 
-    return res.json() as Promise<SpoonacularFindResult[]>;
+    const body = (await res.json()) as ComplexSearchResponse;
+    return { results: body.results ?? [], total: body.totalResults ?? 0 };
   },
 
   /**
-   * Step 2 — Enrich results with readyInMinutes, servings & instructions.
-   * Uses the bulk endpoint to fetch all in a single request.
+   * Bulk info — used to enrich recipe details (including nutrition).
    */
-  async getInfoBulk(ids: number[]): Promise<SpoonacularInfoResult[]> {
+  async getInfoBulk(
+    ids: number[],
+    includeNutrition = false
+  ): Promise<SpoonacularInfoResult[]> {
     if (ids.length === 0) return [];
 
     const params = new URLSearchParams({
       apiKey: API_KEY,
       ids:    ids.join(","),
     });
+    if (includeNutrition) {
+      params.set("includeNutrition", "true");
+    }
 
     const res = await fetch(
       `${BASE}/recipes/informationBulk?${params}`,

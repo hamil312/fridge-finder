@@ -1,6 +1,3 @@
-// ─── Landing Page ─────────────────────────────────────────────────────────────
-// Server Component. Header is now a self-contained Client Component that
-// checks the session on the browser, so we no longer pass `user` as a prop.
 
 import Link   from "next/link";
 import Header from "@/app/components/Header";

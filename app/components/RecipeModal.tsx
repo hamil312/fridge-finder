@@ -114,13 +114,26 @@ export default function RecipeModal({
             <div className="match-bar" style={{ width: `${matchPct}%` }} />
           </div>
 
+          {/* ── Nutrition ── */}
+          {recipe.nutrition && (
+            <div className="modal-nutrition">
+              <h3 className="modal-section-title">Información nutricional</h3>
+              <div className="modal-nutrition-grid">
+                <div className="nutri-item"><span className="nutri-label">Calorías</span><span className="nutri-value">{recipe.nutrition.calories}</span></div>
+                <div className="nutri-item"><span className="nutri-label">Proteína</span><span className="nutri-value">{recipe.nutrition.protein}</span></div>
+                <div className="nutri-item"><span className="nutri-label">Carbohidratos</span><span className="nutri-value">{recipe.nutrition.carbs}</span></div>
+                <div className="nutri-item"><span className="nutri-label">Grasa</span><span className="nutri-value">{recipe.nutrition.fat}</span></div>
+              </div>
+            </div>
+          )}
+
           {/* Ingredients — US-12: green = owned */}
           <h3 className="modal-section-title">Ingredientes</h3>
           <ul className="modal-ingredients">
             {allIngredients.map((ing) => {
               const have = userHasIngredient(ing.name);
               return (
-                <li key={ing.id} className={have ? "have" : ""}>
+                <li key={`${ing.id}-${ing.name}`} className={have ? "have" : ""}>
                   {have ? "✓ " : ""}{ing.original}
                   {have && (
                     <em style={{ fontSize: "0.76rem", opacity: 0.7, marginLeft: "0.3rem" }}>

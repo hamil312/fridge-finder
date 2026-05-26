@@ -1,11 +1,6 @@
-// ─── Recipe Controller ────────────────────────────────────────────────────────
-// Business logic: validates input, orchestrates the two-step Spoonacular fetch,
-// merges results, and sorts by relevance.
-// Called only from the API Route Handler (server-side).
-
-import { recipeRepository }     from "@/app/repositories/recipeRepository";
-import { mergeRecipe }          from "@/app/models/Recipe";
-import type { Recipe }          from "@/app/models/Recipe";
+import { recipeRepository } from "@/app/repositories/recipeRepository";
+import { recipeFromInfo, recipeFromComplexResult } from "@/app/models/Recipe";
+import type { Recipe } from "@/app/models/Recipe";
 
 export type RecipeSearchResult =
   | { ok: true;  recipes: Recipe[]; total: number }
@@ -13,14 +8,14 @@ export type RecipeSearchResult =
 
 export const recipeController = {
   /**
-   * Search recipes by a comma-separated ingredient string.
+   * Search recipes using complexSearch with optional diet/intolerance filters.
    * Returns recipes sorted by (usedIngredientCount DESC, missedIngredientCount ASC).
    */
   async searchByIngredients(
     rawIngredients: string,
-    number?: number
+    number?: number,
+    options?: { diet?: string; intolerances?: string }
   ): Promise<RecipeSearchResult> {
-    // ── Validate ─────────────────────────────────────────────────────────────
     const ingredients = rawIngredients
       .split(",")
       .map((s) => s.trim().toLowerCase())
@@ -34,41 +29,22 @@ export const recipeController = {
     }
 
     try {
-      // ── Step 1: findByIngredients ─────────────────────────────────────────
-      const findResults = await recipeRepository.findByIngredients(
-        ingredients,
-        number
-      );
+      const { results } = await recipeRepository.complexSearch(ingredients, {
+        number,
+        diet: options?.diet,
+        intolerances: options?.intolerances,
+      });
 
-      if (findResults.length === 0) {
+      if (results.length === 0) {
         return { ok: true, recipes: [], total: 0 };
       }
 
-      // ── Step 2: informationBulk (one call for all IDs) ────────────────────
-      const ids = findResults.map((r) => r.id);
-      const infoResults = await recipeRepository.getInfoBulk(ids);
-
-      // Build a lookup map id → info
-      const infoMap = new Map(infoResults.map((info) => [info.id, info]));
-
-      // ── Merge + sort ──────────────────────────────────────────────────────
-      const recipes: Recipe[] = findResults
-        .map((find) => {
-          const info = infoMap.get(find.id);
-          // If bulk call missed an ID (edge case), use safe defaults
-          return mergeRecipe(find, info ?? {
-            id: find.id,
-            readyInMinutes: 0,
-            servings: 1,
-            analyzedInstructions: [],
-          });
-        })
+      const recipes: Recipe[] = results
+        .map(recipeFromComplexResult)
         .sort((a, b) => {
-          // Primary: more used ingredients first
           if (b.usedIngredientCount !== a.usedIngredientCount) {
             return b.usedIngredientCount - a.usedIngredientCount;
           }
-          // Secondary: fewer missing ingredients first
           return a.missedIngredientCount - b.missedIngredientCount;
         });
 
@@ -79,6 +55,17 @@ export const recipeController = {
         ok: false,
         message: "No se pudieron obtener recetas. Intenta de nuevo.",
       };
+    }
+  },
+
+  async getRecipeInfoByIds(ids: number[]): Promise<Recipe[]> {
+    if (ids.length === 0) return [];
+    try {
+      const infoResults = await recipeRepository.getInfoBulk(ids, true);
+      return infoResults.map(recipeFromInfo);
+    } catch (err) {
+      console.error("[recipeController] getRecipeInfoByIds:", err);
+      throw new Error("No se pudo obtener la información de la receta.");
     }
   },
 };

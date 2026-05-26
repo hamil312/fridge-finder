@@ -1,15 +1,3 @@
-// ─── User Repository ──────────────────────────────────────────────────────────
-// Handles all database operations on the "users" collection.
-//
-// Key design decision:
-//   The document's ID equals the Appwrite auth user's $id — O(1) lookups.
-//
-// Collection schema (Appwrite Console):
-//   - userId          : String   (auth user $id — for reference / rules)
-//   - ingredients     : String[] (array of ingredient names)
-//   - pantryUpdatedAt : String   (ISO-8601 datetime of last pantry save)
-//                                 ← ADD THIS FIELD in Appwrite Console
-//                                    Type: String, required: false, default: ""
 
 import { databases } from "@/lib/appwrite";
 import { Permission, Role } from "appwrite";
@@ -21,7 +9,7 @@ export interface UserDocument {
   $id: string;
   userId: string;
   ingredients: string[];
-  pantryUpdatedAt: string | null; // ISO-8601 string, null for brand-new users
+  pantryUpdatedAt: string | null;
 }
 
 export const userRepository = {

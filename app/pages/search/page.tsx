@@ -1,34 +1,33 @@
 "use client";
 
-// ─── Search Page ──────────────────────────────────────────────────────────────
-
 import { useState, useEffect, useRef, useCallback } from "react";
-import Header            from "@/app/components/Header";
-import RecipeCard        from "@/app/components/RecipeCard";
-import RecipeModal       from "@/app/components/RecipeModal";
-import LoginNudge        from "@/app/components/LoginNudge";
-import WeeklyUpdateModal from "@/app/components/WeeklyUpdateModal";
+import Header              from "@/app/components/Header";
+import RecipeCard          from "@/app/components/RecipeCard";
+import RecipeModal         from "@/app/components/RecipeModal";
+import LoginNudge          from "@/app/components/LoginNudge";
+import WeeklyUpdateModal   from "@/app/components/WeeklyUpdateModal";
+import AddToMealPlanModal  from "@/app/components/AddToMealPlanModal";
 import { authController }      from "@/app/controllers/authController";
 import { userController }      from "@/app/controllers/userController";
 import { favouriteController } from "@/app/controllers/favouriteController";
+import { mealPlanController }  from "@/app/controllers/mealPlanController";
 import { usePantryCheck }      from "@/app/hooks/usePantryCheck";
-import type { Recipe } from "@/app/models/Recipe";
+import { userRepository }      from "@/app/repositories/userRepository";
+import type { Recipe }         from "@/app/models/Recipe";
+import type { MealPlan, MealSlot, MealTime } from "@/app/models/MealPlan";
 
 export default function SearchPage() {
   // ── Auth & user state ─────────────────────────────────────────────────────
-  const [isLoggedIn,       setIsLoggedIn]       = useState(false);
-  const [userId,           setUserId]           = useState<string | null>(null);
-  const [userIngredients,  setUserIngredients]  = useState<string[]>([]);
-  const [pantryUpdatedAt,  setPantryUpdatedAt]  = useState<string | null>(null);
-  const [authLoading,      setAuthLoading]      = useState(true);
+  const [isLoggedIn,      setIsLoggedIn]      = useState(false);
+  const [userId,          setUserId]          = useState<string | null>(null);
+  const [userIngredients, setUserIngredients] = useState<string[]>([]);
+  const [pantryUpdatedAt, setPantryUpdatedAt] = useState<string | null>(null);
+  const [authLoading,     setAuthLoading]     = useState(true);
 
   // ── Weekly check ──────────────────────────────────────────────────────────
-  // null = still checking, true = stale (show modal), false = fresh
-  const pantryIsStale = usePantryCheck(userId);
-  // Once dismissed this session, don't show again
+  const pantryIsStale    = usePantryCheck(userId);
   const [weeklyDismissed, setWeeklyDismissed] = useState(false);
-  const showWeeklyModal =
-    pantryIsStale === true && !weeklyDismissed && isLoggedIn;
+  const showWeeklyModal  = pantryIsStale === true && !weeklyDismissed && isLoggedIn;
 
   // ── Search state ──────────────────────────────────────────────────────────
   const [inputVal,    setInputVal]    = useState("");
@@ -39,15 +38,28 @@ export default function SearchPage() {
   const [searchTitle, setSearchTitle] = useState("Recetas recomendadas para ti");
   const [errorMsg,    setErrorMsg]    = useState<string | null>(null);
 
-  // ── UI state ──────────────────────────────────────────────────────────────
+  // ── Diet & intolerance filters ────────────────────────────────────────────
+  const DIETS = ["", "Gluten Free", "Ketogenic", "Vegetarian", "Lacto-Vegetarian", "Ovo-Vegetarian", "Vegan", "Pescetarian", "Paleo", "Primal", "Low FODMAP", "Whole30"];
+  const INTOLERANCES = ["Dairy", "Egg", "Gluten", "Grain", "Peanut", "Seafood", "Sesame", "Shellfish", "Soy", "Sulfite", "Tree Nut", "Wheat"];
+  const [selectedDiet,         setSelectedDiet]         = useState("");
+  const [selectedIntolerances, setSelectedIntolerances] = useState<string[]>([]);
+
+  // ── Favorites ─────────────────────────────────────────────────────────────
+  const [favouriteIds, setFavouriteIds] = useState<Set<number>>(new Set());
+  const [toggling,     setToggling]     = useState<Set<number>>(new Set());
+
+  // ── Meal plan ─────────────────────────────────────────────────────────────
+  const [plan,              setPlan]              = useState<MealPlan | null>(null);
+  const [mealPlanTarget,    setMealPlanTarget]    = useState<Recipe | null>(null); // recipe to add
+  const [mealPlanSaving,    setMealPlanSaving]    = useState(false);
+
+  // ── UI modals ─────────────────────────────────────────────────────────────
   const [selectedRecipe, setSelectedRecipe] = useState<Recipe | null>(null);
-  const [favouriteIds,   setFavouriteIds]   = useState<Set<number>>(new Set());
-  const [toggling,       setToggling]       = useState<Set<number>>(new Set());
   const [showNudge,      setShowNudge]      = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // ── Load user on mount ────────────────────────────────────────────────────
+  // ── Load on mount ─────────────────────────────────────────────────────────
   useEffect(() => {
     (async () => {
       const user = await authController.getCurrentUser();
@@ -55,18 +67,17 @@ export default function SearchPage() {
         setIsLoggedIn(true);
         setUserId(user.$id);
 
-        const [ings, favIds, userDoc] = await Promise.all([
+        const [ings, favIds, doc, loadedPlan] = await Promise.all([
           userController.getIngredients(user.$id),
           favouriteController.getFavouriteIds(user.$id),
-          // Fetch the full doc to get pantryUpdatedAt for the modal display
-          import("@/app/repositories/userRepository").then((m) =>
-            m.userRepository.getByUserId(user.$id)
-          ),
+          userRepository.getByUserId(user.$id),
+          mealPlanController.getPlan(user.$id),
         ]);
 
         setUserIngredients(ings);
         setFavouriteIds(favIds);
-        setPantryUpdatedAt(userDoc?.pantryUpdatedAt ?? null);
+        setPantryUpdatedAt(doc?.pantryUpdatedAt ?? null);
+        setPlan(loadedPlan);
 
         if (ings.length > 0) {
           await runSearch(ings.join(","), "Recetas recomendadas para tu despensa");
@@ -77,21 +88,14 @@ export default function SearchPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ── Tag preview ───────────────────────────────────────────────────────────
-  function handleInputChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const val = e.target.value;
-    setInputVal(val);
-    setTagPreviews(val.split(",").map((s) => s.trim()).filter(Boolean));
-  }
-
-  // ── Core search ───────────────────────────────────────────────────────────
   const runSearch = useCallback(async (ingredientString: string, title?: string) => {
     if (!ingredientString.trim()) { inputRef.current?.focus(); return; }
-    setSearching(true);
-    setErrorMsg(null);
-    setRecipes([]);
+    setSearching(true); setErrorMsg(null); setRecipes([]);
     try {
-      const res  = await fetch(`/api/recipes?ingredients=${encodeURIComponent(ingredientString)}&number=20`);
+      let url = `/api/recipes?ingredients=${encodeURIComponent(ingredientString)}&number=20`;
+      if (selectedDiet) url += `&diet=${encodeURIComponent(selectedDiet)}`;
+      if (selectedIntolerances.length > 0) url += `&intolerances=${encodeURIComponent(selectedIntolerances.join(","))}`;
+      const res  = await fetch(url);
       const data = await res.json();
       if (!res.ok) {
         setErrorMsg(data.error ?? "Error al buscar recetas.");
@@ -104,59 +108,55 @@ export default function SearchPage() {
             : "Sin resultados")
         );
       }
-    } catch {
-      setErrorMsg("Error de conexión. Intenta de nuevo.");
-    } finally {
-      setSearching(false);
-      setSearched(true);
-    }
-  }, []);
+    } catch { setErrorMsg("Error de conexión. Intenta de nuevo."); }
+    finally   { setSearching(false); setSearched(true); }
+  }, [selectedDiet, selectedIntolerances]);
 
   function handleSearch() { runSearch(inputVal); }
-
   function handleClear() {
     setInputVal(""); setTagPreviews([]); setRecipes([]);
     setSearched(false); setErrorMsg(null);
-    if (userIngredients.length > 0) {
+    if (userIngredients.length > 0)
       runSearch(userIngredients.join(","), "Recetas recomendadas para tu despensa");
-    }
     inputRef.current?.focus();
   }
 
-  // ── Toggle favourite ──────────────────────────────────────────────────────
+  // ── Favourites ────────────────────────────────────────────────────────────
   const handleToggleFavourite = useCallback(async (recipe: Recipe) => {
     if (!isLoggedIn || !userId) { setShowNudge(true); return; }
     if (toggling.has(recipe.id)) return;
-
-    setToggling((prev) => new Set(prev).add(recipe.id));
-    setFavouriteIds((prev) => {
-      const next = new Set(prev);
-      next.has(recipe.id) ? next.delete(recipe.id) : next.add(recipe.id);
-      return next;
-    });
-
+    setToggling((p) => new Set(p).add(recipe.id));
+    setFavouriteIds((p) => { const n = new Set(p); n.has(recipe.id) ? n.delete(recipe.id) : n.add(recipe.id); return n; });
     const result = await favouriteController.toggle(userId, recipe);
-
     if (!result.ok) {
-      setFavouriteIds((prev) => {
-        const next = new Set(prev);
-        result.isFavourite ? next.delete(recipe.id) : next.add(recipe.id);
-        return next;
-      });
+      setFavouriteIds((p) => { const n = new Set(p); result.isFavourite ? n.delete(recipe.id) : n.add(recipe.id); return n; });
     } else {
-      setFavouriteIds((prev) => {
-        const next = new Set(prev);
-        result.isFavourite ? next.add(recipe.id) : next.delete(recipe.id);
-        return next;
-      });
+      setFavouriteIds((p) => { const n = new Set(p); result.isFavourite ? n.add(recipe.id) : n.delete(recipe.id); return n; });
     }
-    setToggling((prev) => { const n = new Set(prev); n.delete(recipe.id); return n; });
+    setToggling((p) => { const n = new Set(p); n.delete(recipe.id); return n; });
   }, [isLoggedIn, userId, toggling]);
 
-  const openModal  = useCallback((r: Recipe) => setSelectedRecipe(r), []);
-  const closeModal = useCallback(() => setSelectedRecipe(null), []);
+  // ── Meal plan ─────────────────────────────────────────────────────────────
+  function handleOpenMealPlanModal(recipe: Recipe) {
+    if (!isLoggedIn) { setShowNudge(true); return; }
+    setMealPlanTarget(recipe);
+  }
 
-  // ── Render ────────────────────────────────────────────────────────────────
+  async function handleConfirmMealPlan(dayIndex: number, mealTime: MealTime) {
+    if (!userId || !mealPlanTarget) return;
+    setMealPlanSaving(true);
+    const result = await mealPlanController.setSlot(userId, {
+      dayIndex,
+      mealTime,
+      recipeId: mealPlanTarget.id,
+      title:    mealPlanTarget.title,
+      image:    mealPlanTarget.image,
+    });
+    if (result.ok) setPlan(result.plan);
+    setMealPlanTarget(null);
+    setMealPlanSaving(false);
+  }
+
   if (authLoading) {
     return (
       <>
@@ -173,24 +173,19 @@ export default function SearchPage() {
       <Header />
 
       <main className="search-main">
-        {/* ── Search card ── */}
+        {/* Search card */}
         <section className="search-section">
           <div className="search-card">
-            <label htmlFor="ingredient-input" className="input-label">
-              ¿Qué ingredientes tienes hoy?
-            </label>
+            <label htmlFor="ingredient-input" className="input-label">¿Qué ingredientes tienes hoy?</label>
             <div className="input-row">
               <input
-                ref={inputRef}
-                id="ingredient-input"
-                type="text"
+                ref={inputRef} id="ingredient-input" type="text"
                 className="ingredient-input"
                 placeholder="ej. pollo, tomate, ajo, arroz"
                 value={inputVal}
-                onChange={handleInputChange}
+                onChange={(e) => { setInputVal(e.target.value); setTagPreviews(e.target.value.split(",").map((s) => s.trim()).filter(Boolean)); }}
                 onKeyDown={(e) => { if (e.key === "Enter") handleSearch(); }}
                 autoComplete="off"
-                aria-label="Ingresa ingredientes separados por comas"
               />
               <button className="search-btn" onClick={handleSearch} disabled={searching} type="button">
                 {searching ? <span className="spinner" /> : "Buscar recetas"}
@@ -205,35 +200,76 @@ export default function SearchPage() {
           </div>
         </section>
 
-        {/* ── Pantry strip ── */}
+        {/* ── Diet & intolerance filters ── */}
+        <section className="search-section" style={{ marginTop: 0 }}>
+          <div className="search-card" style={{ padding: "0.75rem 1rem" }}>
+            <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", alignItems: "center" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+                <label htmlFor="diet-select" style={{ fontSize: "0.85rem", whiteSpace: "nowrap" }}>Dieta:</label>
+                <select
+                  id="diet-select"
+                  className="ingredient-input"
+                  style={{ width: "auto", padding: "0.35rem 0.6rem", fontSize: "0.85rem" }}
+                  value={selectedDiet}
+                  onChange={(e) => { setSelectedDiet(e.target.value); if (searched) runSearch(inputVal); }}
+                >
+                  {DIETS.map((d) => (
+                    <option key={d} value={d}>{d || "Sin filtro"}</option>
+                  ))}
+                </select>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.3rem", flexWrap: "wrap" }}>
+                <span style={{ fontSize: "0.85rem", whiteSpace: "nowrap" }}>Intolerancias:</span>
+                {INTOLERANCES.map((intol) => {
+                  const active = selectedIntolerances.includes(intol);
+                  return (
+                    <button
+                      key={intol}
+                      type="button"
+                      className={`pantry-chip${active ? "" : ""}`}
+                      style={{
+                        fontSize: "0.75rem",
+                        padding: "0.2rem 0.5rem",
+                        cursor: "pointer",
+                        background: active ? "var(--color-primary)" : "transparent",
+                        color: active ? "#fff" : "var(--color-text)",
+                        border: "1px solid",
+                        borderColor: active ? "var(--color-primary)" : "var(--color-border)",
+                        borderRadius: "var(--radius-sm)",
+                      }}
+                      onClick={() => {
+                        setSelectedIntolerances((prev) =>
+                          prev.includes(intol) ? prev.filter((i) => i !== intol) : [...prev, intol]
+                        );
+                        if (searched) runSearch(inputVal);
+                      }}
+                    >
+                      {intol}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Pantry strip */}
         {userIngredients.length > 0 && (
           <div className="pantry-strip">
             <span className="pantry-label">📦 Tu despensa:</span>
             {userIngredients.map((ing) => (
-              <span
-                key={ing}
-                className="pantry-chip"
-                onClick={() => {
-                  setInputVal((prev) => prev ? `${prev}, ${ing}` : ing);
-                  setTagPreviews((prev) => [...prev, ing]);
-                  inputRef.current?.focus();
-                }}
-                title="Añadir a la búsqueda"
-                style={{ cursor: "pointer" }}
-              >
-                {ing}
-              </span>
+              <span key={ing} className="pantry-chip"
+                onClick={() => { setInputVal((p) => p ? `${p}, ${ing}` : ing); setTagPreviews((p) => [...p, ing]); inputRef.current?.focus(); }}
+                style={{ cursor: "pointer" }} title="Añadir a la búsqueda">{ing}</span>
             ))}
           </div>
         )}
 
-        {/* ── Results ── */}
+        {/* Results */}
         <section className="results-section">
           <div className="results-header">
             <h2 className="results-title">{searchTitle}</h2>
-            {searched && (
-              <button className="clear-btn" onClick={handleClear} type="button">✕ Limpiar</button>
-            )}
+            {searched && <button className="clear-btn" onClick={handleClear} type="button">✕ Limpiar</button>}
           </div>
 
           {errorMsg && (
@@ -258,8 +294,10 @@ export default function SearchPage() {
                   isFavorite={favouriteIds.has(recipe.id)}
                   isLoggedIn={isLoggedIn}
                   index={i}
-                  onViewDetail={openModal}
+                  occupiedSlots={plan?.slots ?? []}
+                  onViewDetail={(r) => setSelectedRecipe(r)}
                   onToggleFavorite={handleToggleFavourite}
+                  onAddToMealPlan={handleOpenMealPlanModal}
                 />
               ))}
             </div>
@@ -270,35 +308,40 @@ export default function SearchPage() {
               <div className="empty-inner">
                 <span className="empty-icon">🔍</span>
                 <h2 className="empty-title">Sin resultados</h2>
-                <p className="empty-msg">
-                  No encontramos recetas con esos ingredientes. Intenta con otros
-                  o usa menos a la vez.
-                </p>
+                <p className="empty-msg">No encontramos recetas con esos ingredientes. Intenta con otros o usa menos a la vez.</p>
               </div>
             </section>
           )}
         </section>
       </main>
 
+      {/* Modals */}
       {selectedRecipe && (
         <RecipeModal
           recipe={selectedRecipe}
           userIngredients={userIngredients}
           isFavorite={favouriteIds.has(selectedRecipe.id)}
           isLoggedIn={isLoggedIn}
-          onClose={closeModal}
+          onClose={() => setSelectedRecipe(null)}
           onToggleFavorite={handleToggleFavourite}
         />
       )}
-
       {showNudge && <LoginNudge onClose={() => setShowNudge(false)} />}
-
-      {/* ── Weekly pantry reminder ── */}
       {showWeeklyModal && (
-        <WeeklyUpdateModal
-          lastUpdated={pantryUpdatedAt}
-          onDismiss={() => setWeeklyDismissed(true)}
+        <WeeklyUpdateModal lastUpdated={pantryUpdatedAt} onDismiss={() => setWeeklyDismissed(true)} />
+      )}
+      {mealPlanTarget && (
+        <AddToMealPlanModal
+          recipe={mealPlanTarget}
+          occupiedSlots={plan?.slots ?? []}
+          onConfirm={handleConfirmMealPlan}
+          onClose={() => setMealPlanTarget(null)}
         />
+      )}
+      {mealPlanSaving && (
+        <div className="modal-overlay" style={{ zIndex: 1200 }}>
+          <span className="spinner" style={{ width: 36, height: 36, borderTopColor: "#fff", borderColor: "rgba(255,255,255,0.3)" }} />
+        </div>
       )}
     </>
   );
