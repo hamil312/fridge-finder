@@ -1,10 +1,5 @@
 "use client";
 
-// ─── Favourites Page ──────────────────────────────────────────────────────────
-// US-15: shows all recipes saved by the logged-in user in a 3-column grid.
-//        Removing a favourite updates the list in real time.
-//        Clicking a card opens the recipe modal (fetches detail from Spoonacular).
-
 import { useState, useEffect, useCallback } from "react";
 import Link         from "next/link";
 import { useRouter } from "next/navigation";
@@ -15,9 +10,13 @@ import { authController }      from "@/app/controllers/authController";
 import { favouriteController } from "@/app/controllers/favouriteController";
 import { userController }      from "@/app/controllers/userController";
 import { mealPlanController }  from "@/app/controllers/mealPlanController";
+import { userRecipeFavouriteRepository } from "@/app/repositories/userRecipeFavouriteRepository";
 import type { Favourite }      from "@/app/models/Favourite";
 import type { Recipe }         from "@/app/models/Recipe";
 import type { MealPlan, MealTime } from "@/app/models/MealPlan";
+import type { UserRecipeFavourite } from "@/app/repositories/userRecipeFavouriteRepository";
+
+type Tab = "spoonacular" | "community";
 
 export default function FavouritesPage() {
   const router = useRouter();
@@ -25,20 +24,18 @@ export default function FavouritesPage() {
   const [userId,          setUserId]          = useState<string | null>(null);
   const [userIngredients, setUserIngredients] = useState<string[]>([]);
   const [favourites,      setFavourites]      = useState<Favourite[]>([]);
+  const [communityFavs,   setCommunityFavs]   = useState<UserRecipeFavourite[]>([]);
   const [loading,         setLoading]         = useState(true);
+  const [activeTab,       setActiveTab]       = useState<Tab>("spoonacular");
 
-  // Modal state — we lazy-fetch full recipe detail when a card is clicked
   const [selectedRecipe,  setSelectedRecipe]  = useState<Recipe | null>(null);
   const [modalLoading,    setModalLoading]    = useState(false);
-  // Keep track of which recipeIds are "removing" to show spinner on that card
   const [removing,        setRemoving]        = useState<Set<string>>(new Set());
 
-  // Meal plan state
   const [plan,           setPlan]           = useState<MealPlan | null>(null);
   const [mealPlanTarget, setMealPlanTarget] = useState<Recipe | null>(null);
   const [mealPlanSaving, setMealPlanSaving] = useState(false);
 
-  // ── Auth guard + load data ────────────────────────────────────────────────
   useEffect(() => {
     (async () => {
       const user = await authController.getCurrentUser();
@@ -48,33 +45,42 @@ export default function FavouritesPage() {
       }
       setUserId(user.$id);
 
-      const [favs, ings, loadedPlan] = await Promise.all([
+      const [favs, ings, loadedPlan, community] = await Promise.all([
         favouriteController.getFavourites(user.$id),
         userController.getIngredients(user.$id),
         mealPlanController.getPlan(user.$id),
+        userRecipeFavouriteRepository.listByUser(user.$id),
       ]);
 
       setFavourites(favs);
       setUserIngredients(ings);
       setPlan(loadedPlan);
+      setCommunityFavs(community);
       setLoading(false);
     })();
   }, [router]);
 
-  // ── Remove from favourites (real-time update) ─────────────────────────────
+  // ── Spoonacular remove ──────────────────────────────────────────────────
   const handleRemove = useCallback(async (fav: Favourite) => {
     setRemoving((prev) => new Set(prev).add(fav.$id));
-
     const result = await favouriteController.remove(fav.$id);
-
     if (result.ok) {
-      // Remove from local list immediately (US-15: real-time update)
       setFavourites((prev) => prev.filter((f) => f.$id !== fav.$id));
     }
     setRemoving((prev) => { const n = new Set(prev); n.delete(fav.$id); return n; });
   }, []);
 
-  // ── Open modal: fetch full recipe detail from Spoonacular ─────────────────
+  // ── Community remove ────────────────────────────────────────────────────
+  const handleCommunityRemove = useCallback(async (fav: UserRecipeFavourite) => {
+    setRemoving((prev) => new Set(prev).add(fav.$id));
+    try {
+      await userRecipeFavouriteRepository.delete(userId!, fav.recipeDocId);
+      setCommunityFavs((prev) => prev.filter((f) => f.$id !== fav.$id));
+    } catch {}
+    setRemoving((prev) => { const n = new Set(prev); n.delete(fav.$id); return n; });
+  }, [userId]);
+
+  // ── Spoonacular modal ───────────────────────────────────────────────────
   const handleViewDetail = useCallback(async (fav: Favourite) => {
     setModalLoading(true);
     try {
@@ -92,7 +98,6 @@ export default function FavouritesPage() {
     }
   }, []);
 
-  // When the modal's own fav button is toggled, remove from the favourites list
   const handleModalToggle = useCallback(async (recipe: Recipe) => {
     if (!userId) return;
     const fav = favourites.find((f) => Number(f.recipeId) === recipe.id);
@@ -102,7 +107,7 @@ export default function FavouritesPage() {
     }
   }, [userId, favourites, handleRemove]);
 
-  // ── Meal plan ────────────────────────────────────────────────────────────
+  // ── Meal plan ───────────────────────────────────────────────────────────
   function handleOpenMealPlanModal(recipe: Recipe) {
     setMealPlanTarget(recipe);
   }
@@ -122,7 +127,7 @@ export default function FavouritesPage() {
     setMealPlanSaving(false);
   }
 
-  // ── Render ────────────────────────────────────────────────────────────────
+  // ── Render ──────────────────────────────────────────────────────────────
   if (loading) {
     return (
       <>
@@ -134,6 +139,8 @@ export default function FavouritesPage() {
     );
   }
 
+  const totalFavs = favourites.length + communityFavs.length;
+
   return (
     <>
       <Header />
@@ -144,8 +151,8 @@ export default function FavouritesPage() {
           <div>
             <h1 className="page-title">Mis favoritas ❤️</h1>
             <p className="page-subtitle">
-              {favourites.length > 0
-                ? `${favourites.length} receta${favourites.length !== 1 ? "s" : ""} guardada${favourites.length !== 1 ? "s" : ""}`
+              {totalFavs > 0
+                ? `${totalFavs} receta${totalFavs !== 1 ? "s" : ""} guardada${totalFavs !== 1 ? "s" : ""}`
                 : "Aún no tienes recetas guardadas"}
             </p>
           </div>
@@ -154,113 +161,125 @@ export default function FavouritesPage() {
           </Link>
         </div>
 
-        {/* ── Empty state ── */}
-        {favourites.length === 0 && (
-          <section className="empty-state" style={{ marginTop: "2rem" }}>
-            <div className="empty-inner">
-              <span className="empty-icon">🤍</span>
-              <h2 className="empty-title">Aún no tienes favoritas</h2>
-              <p className="empty-msg">
-                Guarda las recetas que más te gusten para acceder a ellas
-                rápidamente aquí.
-              </p>
-              <div style={{ marginTop: "1.5rem" }}>
-                <Link href="/pages/search" className="cta-primary">
-                  Explorar recetas →
-                </Link>
-              </div>
-            </div>
-          </section>
+        {/* ── Tabs ── */}
+        {totalFavs > 0 && (
+          <div className="tabs" style={{ display: "flex", gap: "0.5rem", marginTop: "1rem", borderBottom: "2px solid var(--color-border)", paddingBottom: "0.5rem" }}>
+            {(["spoonacular", "community"] as Tab[]).map((tab) => {
+              const count = tab === "spoonacular" ? favourites.length : communityFavs.length;
+              const label = tab === "spoonacular" ? "De Spoonacular" : "De la comunidad";
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  className={`tab-btn${activeTab === tab ? " active" : ""}`}
+                  onClick={() => setActiveTab(tab)}
+                  style={{
+                    padding: "0.4rem 1rem",
+                    borderRadius: "var(--radius-sm) var(--radius-sm) 0 0",
+                    border: "none",
+                    background: activeTab === tab ? "var(--color-primary)" : "transparent",
+                    color: activeTab === tab ? "#fff" : "var(--color-text)",
+                    cursor: "pointer",
+                    fontWeight: activeTab === tab ? 600 : 400,
+                    fontSize: "0.9rem",
+                    opacity: count === 0 ? 0.5 : 1,
+                  }}
+                >
+                  {label} ({count})
+                </button>
+              );
+            })}
+          </div>
         )}
 
-        {/* ── US-15: 3-column grid ── */}
-        {favourites.length > 0 && (
-          <div className="recipe-grid" role="list" style={{ marginTop: "1.5rem" }}>
-            {favourites.map((fav, i) => (
-              <article
-                key={fav.$id}
-                className="recipe-card"
-                role="listitem"
-                style={{ animationDelay: `${i * 60}ms` }}
-              >
-                {/* Image */}
-                <div className="card-image-wrap">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    className="card-image"
-                    src={fav.image}
-                    alt={fav.title}
-                    loading="lazy"
-                  />
-
-                  {/* Remove button — top-left heart */}
-                  <button
-                    className="card-fav-btn saved"
-                    onClick={() => handleRemove(fav)}
-                    disabled={removing.has(fav.$id)}
-                    aria-label="Quitar de favoritas"
-                    type="button"
-                  >
-                    {removing.has(fav.$id)
-                      ? <span className="spinner" style={{ width: 14, height: 14, borderTopColor: "var(--color-primary)", borderColor: "var(--color-border)" }} />
-                      : "❤️"}
-                  </button>
-                </div>
-
-                {/* Body */}
-                <div className="card-body">
-                  <h3 className="card-title">{fav.title}</h3>
-
-                  {/* Saved date */}
-                  <p className="card-saved-date">
-                    Guardada el {new Date(fav.$createdAt).toLocaleDateString("es-CO", {
-                      day:   "numeric",
-                      month: "long",
-                    })}
-                  </p>
-
-                  <div className="card-actions">
-                    <button
-                      className="view-btn"
-                      onClick={() => handleViewDetail(fav)}
-                      type="button"
-                    >
-                      Ver receta →
-                    </button>
-                    <button
-                      className="card-plan-btn"
-                      onClick={() => handleOpenMealPlanModal({
-                        id: Number(fav.recipeId),
-                        title: fav.title,
-                        image: fav.image,
-                        readyInMinutes: 0,
-                        servings: 0,
-                        usedIngredientCount: 0,
-                        missedIngredientCount: 0,
-                        usedIngredients: [],
-                        missedIngredients: [],
-                        steps: [],
-                      } as Recipe)}
-                      type="button"
-                    >
-                      🗓 Añadir al horario
-                    </button>
+        {/* ── Tab: Spoonacular ── */}
+        {activeTab === "spoonacular" && (
+          <>
+            {favourites.length === 0 && (
+              <section className="empty-state" style={{ marginTop: "2rem" }}>
+                <div className="empty-inner">
+                  <span className="empty-icon">🤍</span>
+                  <h2 className="empty-title">Sin favoritas de Spoonacular</h2>
+                  <p className="empty-msg">Guarda recetas al buscarlas para verlas aquí.</p>
+                  <div style={{ marginTop: "1.5rem" }}>
+                    <Link href="/pages/search" className="cta-primary">Explorar recetas →</Link>
                   </div>
                 </div>
-              </article>
-            ))}
-          </div>
+              </section>
+            )}
+            {favourites.length > 0 && (
+              <div className="recipe-grid" role="list" style={{ marginTop: "1.5rem" }}>
+                {favourites.map((fav, i) => (
+                  <article key={fav.$id} className="recipe-card" role="listitem" style={{ animationDelay: `${i * 60}ms` }}>
+                    <div className="card-image-wrap">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img className="card-image" src={fav.image} alt={fav.title} loading="lazy" />
+                      <button className="card-fav-btn saved" onClick={() => handleRemove(fav)} disabled={removing.has(fav.$id)} aria-label="Quitar de favoritas" type="button">
+                        {removing.has(fav.$id) ? <span className="spinner" style={{ width: 14, height: 14, borderTopColor: "var(--color-primary)", borderColor: "var(--color-border)" }} /> : "❤️"}
+                      </button>
+                    </div>
+                    <div className="card-body">
+                      <h3 className="card-title">{fav.title}</h3>
+                      <p className="card-saved-date">Guardada el {new Date(fav.$createdAt).toLocaleDateString("es-CO", { day: "numeric", month: "long" })}</p>
+                      <div className="card-actions">
+                        <button className="view-btn" onClick={() => handleViewDetail(fav)} type="button">Ver receta →</button>
+                        <button className="card-plan-btn" onClick={() => handleOpenMealPlanModal({ id: Number(fav.recipeId), title: fav.title, image: fav.image, readyInMinutes: 0, servings: 0, usedIngredientCount: 0, missedIngredientCount: 0, usedIngredients: [], missedIngredients: [], steps: [] } as Recipe)} type="button">🗓 Añadir al horario</button>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* ── Tab: Community ── */}
+        {activeTab === "community" && (
+          <>
+            {communityFavs.length === 0 && (
+              <section className="empty-state" style={{ marginTop: "2rem" }}>
+                <div className="empty-inner">
+                  <span className="empty-icon">👨‍🍳</span>
+                  <h2 className="empty-title">Sin favoritas de la comunidad</h2>
+                  <p className="empty-msg">Las recetas que otros usuarios comparten también se pueden guardar.</p>
+                  <div style={{ marginTop: "1.5rem" }}>
+                    <Link href="/pages/community-recipes" className="cta-primary">Ver comunidad →</Link>
+                  </div>
+                </div>
+              </section>
+            )}
+            {communityFavs.length > 0 && (
+              <div className="recipe-grid" role="list" style={{ marginTop: "1.5rem" }}>
+                {communityFavs.map((fav, i) => (
+                  <article key={fav.$id} className="recipe-card" role="listitem" style={{ animationDelay: `${i * 60}ms` }}>
+                    <div className="card-image-wrap">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img className="card-image" src={fav.image || "/placeholder.svg"} alt={fav.title} loading="lazy" />
+                      <button className="card-fav-btn saved" onClick={() => handleCommunityRemove(fav)} disabled={removing.has(fav.$id)} aria-label="Quitar de favoritas" type="button">
+                        {removing.has(fav.$id) ? <span className="spinner" style={{ width: 14, height: 14, borderTopColor: "var(--color-primary)", borderColor: "var(--color-border)" }} /> : "❤️"}
+                      </button>
+                    </div>
+                    <div className="card-body">
+                      <h3 className="card-title">{fav.title}</h3>
+                      <p className="card-saved-date">Guardada el {new Date(fav.$createdAt).toLocaleDateString("es-CO", { day: "numeric", month: "long" })}</p>
+                      <div className="card-actions">
+                        <Link href={`/pages/recipes/${fav.recipeDocId}`} className="view-btn" style={{ textDecoration: "none", textAlign: "center" }}>Ver receta →</Link>
+                        <button className="card-plan-btn" onClick={() => handleOpenMealPlanModal({ id: fav.recipeDocId, title: fav.title, image: fav.image, readyInMinutes: 0, servings: 0, usedIngredientCount: 0, missedIngredientCount: 0, usedIngredients: [], missedIngredients: [], steps: [] } as unknown as Recipe)} type="button">🗓 Añadir al horario</button>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </>
         )}
       </main>
 
-      {/* ── Modal spinner overlay ── */}
       {modalLoading && (
         <div className="modal-overlay">
           <span className="spinner" style={{ width: 40, height: 40, borderTopColor: "#fff", borderColor: "rgba(255,255,255,0.3)" }} />
         </div>
       )}
-
-      {/* ── Recipe detail modal ── */}
       {selectedRecipe && !modalLoading && (
         <RecipeModal
           recipe={selectedRecipe}

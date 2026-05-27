@@ -11,7 +11,7 @@ export interface UserRecipeFavourite {
 }
 
 const DB_ID   = process.env.NEXT_PUBLIC_APPWRITE_DATABASE_ID!;
-const FAV_COL = "user_recipe_favourites";
+const FAV_COL = process.env.NEXT_PUBLIC_APPWRITE_USER_RECIPE_FAVOURITES_COLLECTION_ID!;
 
 export const userRecipeFavouriteRepository = {
   async listByUser(userId: string): Promise<UserRecipeFavourite[]> {
